@@ -1,4 +1,3 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 
@@ -31,6 +30,20 @@ const experience = [
 ];
 
 const publications = [
+  {
+    title:
+      "ByzPy: A Scalable Multi-Backend Actor System for Byzantine-Robust Learning",
+    authors: "Jiahe Yan",
+    venue: "In submission",
+    year: "2026",
+    summary:
+      "A multi-backend actor system for Byzantine-robust distributed learning that unifies robust aggregation, attacks, and training across CPUs, GPUs, and remote machines—with up to 17.6× faster robust aggregation than ByzFL and support for large-model workloads.",
+    honors: [],
+    links: [
+      { label: "PDF", href: "/papers/byzpy_aaai_named.pdf" },
+      { label: "Code", href: "https://github.com/Byzpy/byzpy" },
+    ],
+  },
   {
     title: "dSTAR: Straggler Tolerant and Byzantine Resilient Distributed SGD",
     authors: "Jiahe Yan, Pratik Chaudhari, Leonard Kleinrock",
@@ -75,6 +88,20 @@ const publications = [
 ];
 
 const workshops = [
+  {
+    year: "2027",
+    venue: "AAAI",
+    name: "Agentic Software Engineering",
+    short: "AgenticSE",
+    href: "https://agenticse-aaai.github.io/",
+  },
+  {
+    year: "2027",
+    venue: "AAAI",
+    name: "Trustworthy Evolution of AI Agents",
+    short: "Trust4RSI-Agent",
+    href: "https://trust4rsi-agent.github.io/AAAI2027/",
+  },
   {
     year: "2026",
     venue: "NeurIPS",
@@ -174,16 +201,11 @@ export default function HomePage() {
           </p>
           <p>
             I build data systems, distributed systems, and AI infrastructure
-            for capable and trustworthy agents over data. I&apos;m particularly
-            interested in how agents can reason and act over real-world systems
-            while preserving security, privacy, reliability, and
-            accountability—from semantic context and least-privilege
-            capabilities to runtime guardrails, auditability, and
-            privacy-preserving execution.
+            for{" "}
+            <strong>capable and trustworthy agents over data</strong>. I am
+            particularly interested in enabling agents to reason and act over
+            sensitive information while preserving security and privacy.
           </p>
-          <Link href="/blog" className="text-primary underline">
-            Read the blog →
-          </Link>
         </div>
       </section>
 
@@ -300,7 +322,19 @@ export default function HomePage() {
               <ul className="mt-2 list-disc pl-5 space-y-1 text-base text-gray-600">
                 {workshops.map((ws) => (
                   <li key={`${ws.short}-${ws.year}`}>
-                    {ws.venue} {ws.year}: {ws.name} ({ws.short})
+                    {ws.venue} {ws.year}: {ws.name} (
+                    {"href" in ws && ws.href ? (
+                      <a
+                        href={ws.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {ws.short}
+                      </a>
+                    ) : (
+                      ws.short
+                    )}
+                    )
                   </li>
                 ))}
               </ul>

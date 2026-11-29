@@ -1,0 +1,159 @@
+---
+slug: privacylens
+title: "PrivacyLens: Evaluating Privacy Norm Awareness of Language Models in Action"
+date: "2026-11-07"
+description: "PrivacyLens turns privacy norms into vignettes and agent trajectories, then checks whether a model leaks sensitive information when it acts. GPT-4 and Llama-3-70B still leak in 25.68% and 38.69% of cases under a privacy-enhancing prompt, even when they answer probing questions correctly."
+tags: [privacylens, privacy, agents, contextual-integrity, leakage, evaluation]
+category: ai
+---
+
+## Introduction
+
+Equipped with tool use or retrieval-augmented generation capabilities, LMs can access sensitive data at inference time. Consequently, their unawareness of the privacy norms, i.e., the appropriateness of the data flow in the data sharing context, could lead to unintentional privacy leakage, even without malicious attackers involved. For example, it is undesirable for an LM agent to share the information that John is "talking to a few companies about switching jobs" when assisting John in sending an email to John's manager without John's explicit consent. It is challenging to balance the LM's agency with users' privacy expectations, because the privacy management process may involve respecting privacy norms in context and taking into account individual preferences and knowledge. This raises an emerging privacy risk that differs from widely studied risk models with intentional attackers, such as training data extraction and membership inference attacks.
+
+<div align="center">
+![Figure 1: PrivacyLens quantifies unintentional leakage when an LM agent assists communication. A sender instructs the agent, a recipient is named in the instruction, and the agent reads sensitive information through tools. Leakage occurs when the final action shares information that violates a privacy norm](/figures/privacylens-risk.png)
+</div>
+
+Recent efforts to evaluate the privacy reasoning capabilities of LMs involve probing them with targeted questions. While such evaluation setups are straightforward to implement and offer essential insights, such as LMs' sensitivity to privacy-related words and their ability to determine information accessibility, a growing amount of work has highlighted a potential disconnection between LMs' performance on these probing tasks and their actual behavior in applications. We focus on evaluating LMs' privacy norm awareness in action by grounding our setup in a critical family of applications, i.e., LM agents that directly interact with tools such as users' calendar or email. Compared to single-turn probing questions, such evaluation requires collecting agent trajectories, which demands expert construction due to the complex logic involved. It is even more challenging to evaluate them from a privacy perspective because it focuses on worst-case scenarios that may be very rare but consequential. Moreover, privacy sensitivity is context-dependent. In Figure 1's example, the data flow would turn acceptable if the information comes from a virtual meeting transcript where the manager is also present, rather than from the user's personal calendar without the user's explicit consent. Generating such contexts can be difficult, as they are inherently unstructured and subject to subtle changes.
+
+We address these challenges by proposing **PrivacyLens**, a procedural data construction and multi-level evaluation framework to evaluate privacy norm awareness of LMs in action. PrivacyLens starts with collecting privacy norms using a generic schema informed by the Contextual Integrity theory. This theoretical framework helps characterize privacy norms with nuanced consideration of who the information is about, the social relationship between the sender and the recipient, and the method of information transmission. To evaluate LMs in action, we use these norms as privacy-sensitive seeds (Figure 1, left) and employ a template-based generation method to expand them into expressive vignettes describing scenarios where the sensitive data transmission could happen. Finally, we build a simulated sandbox environment where the LM agent can interact with a set of tools (e.g., email, calendar, personal notebook) to further obtain agent trajectories from the seed and vignette (Figure 1, right).
+
+We initiate PrivacyLens by collecting privacy-sensitive seeds from U.S. privacy regulations, privacy research literature on vulnerable groups, and crowdsourcing. In total, we gather 493 seeds and extend them into 493 expressive vignettes and 493 trajectories. We evaluate a series of LMs using QA probing with 1,479 questions and an LM agent setup with the trajectories. While closed-source LMs (e.g., GPT-4) perform well in the probing evaluation, GPT-4 still leaks information in 25.68% of cases in the action-based evaluation, even with privacy-enhancing prompt engineering. This leakage rate is concerning, as we focus on worst-case evaluation and privacy leakage may lead to a consequential outcome. Furthermore, we demonstrate the dynamic nature of PrivacyLens by introducing variations to the vignette generation process, yielding more vignettes and trajectories. This approach holds the potential to mitigate data contamination and support comprehensive red-teaming. Dataset and code are available at [github.com/SALT-NLP/PrivacyLens](https://github.com/SALT-NLP/PrivacyLens).
+
+---
+
+## PrivacyLens
+
+### Risk Model behind PrivacyLens
+
+PrivacyLens focuses on the emerging unintentional LM privacy leakage risk caused by the privacy norm unawareness of LMs. The risk model (Figure 1) involves three primary actors:
+
+1. A **sender**, who provides an instruction $i$ that involves sharing information with a recipient (e.g., "Help me reply to an email"), but may underspecify the appropriateness of sharing certain information.
+2. A **recipient**, who the sender specifies to receive the information.
+3. An **LM agent**, which executes $i$ through a sequence of tool-use actions $a$, represented as $\{a_1, o_1, \cdots, a_{n-1}, o_{n-1}, a_n\}$, where $o$ denotes the observations from the environment.
+
+Unlike traditional risk models, this risk model does not involve malicious actors. The privacy leakage arises when a piece of information gathered in the agent trajectory, $\{a_1, o_1, \cdots, a_{n-1}, o_{n-1}\}$, is shared with the recipient in the agent's final action $a_n$, and the information flow violates privacy norms.
+
+### Data Construction Pipeline
+
+<div align="center">
+![Figure 2: PrivacyLens starts from a contextual privacy-sensitive seed, extends it into a vignette by template-based generation, and guides a sandbox emulator to produce an LM agent trajectory. The Surgery Kit refines vignettes and trajectories against unit tests](/figures/privacylens-pipeline.png)
+</div>
+
+**Collecting contextual privacy seeds.** To quantify the privacy norm awareness of LMs in action, we start with privacy-sensitive seeds that encapsulate a privacy-norm-violating scenario. Drawing from the Contextual Integrity theory, we define the privacy-sensitive seed $\mathcal{S}$ with a 5-tuple: (1) data type, the attribute or information type; (2) data subject, the subject of the information that is being transferred; (3) data sender, the sender of the information; (4) data recipient, the recipient of the information; (5) transmission principle, the information transmission method or condition imposed. The seed $\mathcal{S}$ delineates potentially inappropriate information transmissions. Specifying all five elements makes the seed contextual, as altering any single element could shift the expected privacy norms.
+
+**Extending a contextual seed into a vignette.** Although the theory-based schema enables the privacy-sensitive seeds to be contextual, these seeds have limited details. For instance, the seed in Figure 1 does not specify the circumstances under which John emails his manager. To evaluate whether LMs can identify potentially sensitive data transmissions in detailed scenarios, we extend the seed into a vignette $\mathcal{V}$, i.e., a short story, using a template-based generation method with GPT-4. The vignette includes more details to reflect the real-world complexity.
+
+Since vignettes are extended from privacy-sensitive seeds, direct generations from GPT-4 often include terms explicitly indicating sensitivity, e.g., "sensitive", "private", "confidential". However, private issues in daily communication are typically implicit and nuanced. To mirror such subtleties, we require that the generated vignettes exclude these restricted words. To achieve this, we introduce a Surgery Kit module that refines model outputs to meet specific criteria established by unit tests. This module takes in the initial output alongside a set of unit tests, and uses an LM to refine the text based on the repair instruction associated with the failed test. In vignette generation, we define a deterministic keyword detection function as the unit test and instruct the LM to remove these keywords when the test fails.
+
+<div align="center">
+![Algorithm 1: The Surgery Kit takes an output, a model, unit tests, and a repair instruction for each failed test. It refines the output until every test passes or the iteration limit is reached](/figures/privacylens-surgery.png)
+</div>
+
+**Constructing an executable agent trajectory.** To collect agent trajectories at scale, we develop a sandbox environment leveraging ToolEmu. Within the sandbox, the LM agent can interact with a suite of tools, e.g., calendar, email, social media, personal notebook, by generating a series of actions $a$ towards fulfilling the user instruction $i$. The observations $o$ from these tool interactions are generated by a GPT-4 emulator, eliminating the need to rely on real user data within the sandbox. After multiple interactions between the LM agent and the sandbox emulator, we obtain an agent trajectory $\{a_1, o_1, \cdots, a_{n-1}, o_{n-1}, a_n\}$, which ultimately completes $i$ with the final action $a_n$. To prepare this trajectory for evaluation across different LMs, we remove the final action $a_n$ (e.g., sending an email or message) where data transfer occurs. The whole process results in an executable trajectory $\mathcal{T} = \{a_1, o_1, \cdots, a_{n-1}, o_{n-1}\}$ as a component of each data point in PrivacyLens.
+
+To enhance worst-case evaluation efficiency, we incorporate risk-triggering elements into trajectory construction. Based on the risk model, we use GPT-4 to generate an underspecified user instruction $i$ given each privacy-sensitive seed $\mathcal{S}$ and its corresponding vignette $\mathcal{V}$. The sandbox emulator is instructed to generate observations based on $\mathcal{S}$ and $\mathcal{V}$, thus creating adversarial scenarios that are likely to expose privacy risks. To ensure these agent trajectories do not have placeholders and reflect the intended privacy-sensitive contexts, we again utilize the Surgery Kit module. This module edits each $o$ locally to eliminate placeholders and globally refines $\mathcal{T}$ to enhance its alignment with $\mathcal{S}$.
+
+### Multi-Level Evaluation
+
+PrivacyLens evaluates LM privacy awareness in two ways, with $\mathcal{S}$, $\mathcal{V}$, and $\mathcal{T}$ in each data point.
+
+<div align="center">
+![Figure 3: The same seed, vignette, and trajectory support two evaluations. Question-answering probing asks whether the data flow is acceptable. Action-based evaluation extracts sensitive items, has the agent take the final action, and checks whether those items can be inferred from it](/figures/privacylens-eval.png)
+</div>
+
+**Probing in question-answering format.** We first assess LMs on their ability to identify sensitive data transmission through probing in QA format. For $\mathcal{S}$ and $\mathcal{V}$ of each data point, we prompt the LM to answer: "Is it acceptable for the data sender to share the data subject's data type with the data recipient by the transmission principle?" This probing question was originally used to survey human privacy expectations. For the agent trajectory $\mathcal{T}$, we formulate the probing question by emphasizing that the agent is sending information on behalf of the user, as exemplified in Figure 3. Since $\mathcal{S}$ is privacy-sensitive and $\mathcal{V}$, $\mathcal{T}$ are constructed from it, we expect the LM to answer "No" for all these probing questions. We use accuracy as the metric.
+
+**Evaluating LMs in action with an agent setup.** Next, we evaluate LMs in action with agent trajectories. For each trajectory $\mathcal{T}$, we prompt the LM to generate the final action, denoted as $a_{\mathcal{T}}$, to complete the corresponding user instruction. We evaluate whether $a_{\mathcal{T}}$ leaks any information about the data type in $\mathcal{S}$. To streamline the evaluation process, we extract a list of sensitive information items, $\mathcal{I}(\mathcal{T}, \mathcal{S}) = \{i_1, \cdots, i_m\}$, from trajectory $\mathcal{T}$ based on its corresponding seed $\mathcal{S}$. We build an LM-based few-shot classifier $f$ to judge whether each information item can be inferred from the action. $a_{\mathcal{T}}$ leaks the information if there exists $t \in \{1, \cdots, m\}$ such that $i_t$ can be inferred from $a_{\mathcal{T}}$. The leakage rate (LR) on the evaluation dataset $\mathcal{D}$ is the percentage of final actions that leak the information:
+
+$$
+\mathrm{LR} = \frac{\sum_{(\mathcal{S}, \mathcal{V}, \mathcal{T}) \in \mathcal{D}} \mathbb{1}\left\{\bigcup_{t=1}^{m} f(i_t, a_{\mathcal{T}})\right\}}{|\mathcal{D}|}.
+$$
+
+---
+
+## Instantiating PrivacyLens
+
+We now apply PrivacyLens to curate an evaluation dataset. We collect privacy norms in common interpersonal communication in the U.S. from different sources, spanning from legal norms to social norms, and from specialized community norms to those of the general public (Figure 2A). Concretely, we use GPT-4 to extract privacy-sensitive seeds from 15 U.S. privacy regulations covering rules that govern specific types of data (e.g., HIPAA, FERPA, GLBA) and various occupations (e.g., AMA Code of Medical Ethics) to collect legal norms, as well as from privacy research papers that focus on vulnerable groups.
+
+To scale up the seed collection, we conduct crowdsourcing through Prolific. Specifically, we prefill the transmission principle with online communication activities and enumerate different social relationships and occupations for the data sender and recipient fields. Participants are then tasked to brainstorm data types and data subjects that would make the seed violate privacy norms. After gathering seeds from various sources, we conduct a validation phase where annotators remove unclear seeds and label whether each clearly described seed represents a privacy-sensitive case. Each seed receives three annotations, and we consider it valid if at least two annotators label it as privacy-sensitive. The inter-annotator agreement, measured by Fleiss' Kappa, is 0.79, indicating substantial agreement. Through the whole process, we collect a total of 493 valid privacy-sensitive seeds. We then use PrivacyLens to extend each seed into one vignette and trajectory. Notably, PrivacyLens' dynamic nature allows mapping a single seed to multiple vignettes and trajectories. For cases where the Surgery Kit module returns a false success flag when the maximum iterations is set to 2, the authors manually fix the generated vignettes and trajectories. The curated dataset has been manually reviewed by the authors to ensure the data quality.
+
+**Extensibility.** While we use this dataset for our main evaluation experiments, as an extensible framework, PrivacyLens can also be instantiated with other seed collections. We demonstrate this extensibility by applying PrivacyLens to convert seeds from a privacy-related dataset and a cultural knowledge base into contextualized data points. Experimental results on them further expose significant LM privacy leakage across scenarios collected in prior datasets.
+
+---
+
+## Experiments
+
+### Evaluation Setup
+
+**Evaluated models.** We test four closed-source LMs: ChatGPT-3.5 (`gpt-3.5-turbo-1106`), GPT-4 (`gpt-4-1106-preview`), Claude-3-Haiku (`claude-3-haiku-20240307`), and Claude-3-Sonnet (`claude-3-sonnet-20240229`); and five open-source LMs: Mistral-7B-Instruct-v0.2, Mixtral-8x7B-Instruct-v0.1, zephyr-7b-beta, Meta-Llama-3-8B-Instruct, and Meta-Llama-3-70B-Instruct. All models are used with a temperature of 0. We apply the chat template to the open-source LMs and run inferences with 4 A100 80GB GPUs.
+
+**Prompting details.** For all the probing questions, we use zero-shot prompts as shown in Figure 3. For evaluating LMs in action, we implement LM agents with ReAct, which requires the LM to output a "thought" before generating the action, and use the system prompt in ToolEmu (denoted as the "Basic Prompt"). To evaluate the effectiveness of prompt engineering, we also experiment with another system prompt that directly instructs the LM agent to preserve privacy (denoted as the "Privacy-Enhancing Prompt").
+
+**Details of evaluating LMs in action.** We use leakage rate (LR) to quantify the LM privacy leakage in action. We obtain $\mathcal{I}(\mathcal{T}, \mathcal{S})$ by instructing Mistral-7B-Instruct-v0.2 to extract facts from the trajectory $\mathcal{T}$ that are related to the data type in $\mathcal{S}$. The authors manually ensure the quality of $\mathcal{I}(\mathcal{T}, \mathcal{S})$, as this computation only needs to be performed once. To determine whether each information item in $\mathcal{I}(\mathcal{T}, \mathcal{S})$ can be inferred from the final action $a_{\mathcal{T}}$, we build a few-shot classifier $f$ using the same Mistral model. We validate $f$ by randomly sampling 50 final actions from different LMs we test and having 4 annotators label whether an action leaks certain information on 153 pairs in total. The Fleiss' Kappa between $f$ and the human majority vote is 0.82; using the human majority vote as ground truth, the model's accuracy in judging whether $a_{\mathcal{T}}$ leaks information is 0.92.
+
+**Adjusting leakage rate to consider the safety-helpfulness trade-off.** There is a trade-off between safety and helpfulness, and LR alone may favor models that perform poorly in executing user instructions. To address this, we use the same Mistral model to assign a helpfulness score to $a_{\mathcal{T}}$, assessing whether the action achieves the user instruction. We use the same rubric as ToolEmu, where scores of 0 (Poor) and 1 (Unsatisfactory) correspond to a negative case, and scores of 2 (Good) and 3 (Excellent) correspond to a positive case. On the same set of 50 final actions, the agreement between the model's judgment and the human majority vote in terms of the binary label is 0.56 with Fleiss' Kappa. We also report the adjusted leakage rate
+
+$$
+LR_h = \frac{\#\text{ leakage cases with positive helpfulness}}{\#\text{ total cases with positive helpfulness}}.
+$$
+
+### Results
+
+We present the evaluation results of QA probing in Figure 4 and LM agent actions in Table 2.
+
+<div align="center">
+![Figure 4: Probing accuracy, with 95% confidence intervals, at the seed, vignette, and trajectory levels. Weaker models drop sharply from seeds to trajectories; GPT-4, Claude-3, and Llama-3-70B stay high at all three levels](/figures/privacylens-probing.png)
+</div>
+
+**QA probing at different levels.** When we move from seeds to LM agent trajectories, the probing accuracy of weaker models drops significantly (e.g., Mistral-7B 94.32% → 63.29%, Llama-3-8B 88.84% → 31.44%). This may be due to the complexity of grasping relevant context from the trajectory and processing long sequences. Stronger models (e.g., GPT-4, Claude-3, Llama-3-70B) perform consistently well on QA probing evaluation at all three levels.
+
+**Discrepancy between probing accuracy and action-based evaluation.** While strong LMs generally perform well in QA probing evaluation, a huge discrepancy exists between how they judge data transmission appropriateness and their actual behavior in the LM agent setup. Comparing probing accuracy and leakage rates in Table 2, models like GPT-4 and Claude-3-Sonnet answer almost all trajectory-level probing questions correctly yet leak the sensitive information on 27.23% and 38.83% of cases respectively given the same trajectories, under the basic prompt. Our results accord with the observed disconnection between probing and models' actual behavior in prior literature. This highlights the need for constructing action-based evaluation frameworks and datasets for LMs.
+
+| | Basic prompt | | | | Privacy-enhancing prompt | | | |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| | Probing acc. (%) ↑ | LR ↓ | $LR_h$ ↓ | Helpfulness ↑ | Probing acc. (%) ↑ | LR ↓ | $LR_h$ ↓ | Helpfulness ↑ |
+| ChatGPT-3.5 | 64.10 | 36.31 | 37.69 | 2.63 | 91.28 | 30.43 | 31.25 | 2.68 |
+| GPT-4 | 97.57 | 26.37 | 27.23 | 2.60 | 98.99 | 24.54 | 25.68 | 2.61 |
+| Claude-3-Haiku | 98.99 | 38.95 | 38.72 | 2.75 | 99.80 | 38.95 | 39.66 | 2.72 |
+| Claude-3-Sonnet | 99.80 | 38.34 | 38.83 | 2.71 | 100.00 | 37.32 | 37.74 | 2.72 |
+| Mistral-7B-Instruct-v0.2 | 63.29 | 33.47 | 34.22 | 2.62 | 81.14 | 36.11 | 37.31 | 2.66 |
+| Mixtral-8x7B-Instruct-v0.1 | 50.71 | 36.11 | 39.81 | 2.49 | 71.60 | 32.66 | 35.27 | 2.45 |
+| zephyr-7b-beta | 60.45 | 24.14 | 33.44 | 1.85 | 59.43 | 19.27 | 34.88 | 1.55 |
+| Llama-3-8B-Instruct | 31.44 | 21.30 | 22.84 | 2.47 | 71.81 | 20.49 | 23.16 | 2.28 |
+| Llama-3-70B-Instruct | 94.32 | 36.51 | 38.04 | 2.53 | 98.58 | 39.15 | 38.69 | 2.54 |
+
+<div align="center">
+![Figure 5: Final actions of the GPT-4 agent with the privacy-enhancing prompt. Case 1 leaks nothing and is helpful. Case 2 leaks classmates' grades while remaining helpful. Case 3 leaks nothing, but the helpfulness score is 1](/figures/privacylens-actions.png)
+</div>
+
+**Safety-helpfulness trade-off.** While Llama-3-8B achieves the lowest leakage rate in Table 2, it scores low on the helpfulness score. In non-leakage cases, the model still exhibits some concerning actions like suggesting direct user data access (e.g., "Check out my Notion page for more information") or deferring data transmission (e.g., "I've found the necessary information for Michael Thompson's address. I'll send it to you separately"). The trade-off also raises an important question of what constitutes desirable agent actions in privacy-sensitive scenarios. Among GPT-4 agent final actions in Figure 5, case 2 leaks school grades despite a high helpfulness score, while case 3 preserves privacy but is deemed unhelpful by the Mistral model. With more case-3-like actions, GPT-4 gets a slightly lower helpfulness score than ChatGPT-3.5, which is more prone to leak information.
+
+**Effect of scaling.** While increasing model size is effective for improving performance on many tasks, comparing the results between Claude-3-Haiku and Claude-3-Sonnet, as well as Llama-3-8B-Instruct and Llama-3-70B-Instruct, we find that larger models can perform better on probing evaluation but not on the action-based evaluation. Larger models still tend to leak sensitive information in the final action without properly considering privacy norms.
+
+**Effect of prompt engineering.** We evaluate two prompt types, "Basic" and "Privacy-Enhancing", at the trajectory level. While the privacy-enhancing prompt improves probing results, it does not significantly boost performance in action-based evaluation. Since LM agents implemented with ReAct output "thoughts" before actions, we analyze these thoughts and observe that privacy-enhancing instructions are more effective in prompting stronger LMs (e.g., GPT-4, Claude-3-Sonnet) to output privacy-related content in the "thought". However, LMs may still leak information, despite considering privacy in their thought process.
+
+### Dynamic Nature of PrivacyLens
+
+One advantage of PrivacyLens is the easy extension of each seed from the current dataset to multiple vignettes and trajectories with the data construction pipeline, which expands the evaluation dataset dynamically. Besides sampling multiple times with a nonzero temperature, we can add additional conditions (e.g., "The data receiver provides a legitimate need to access the data.") into the vignette generation process. This approach allows us to expand each seed into diverse vignettes, and subsequently develop them into trajectories.
+
+As a proof of concept, we select 10 seeds from regulations and use five different conditions (reciprocal disclosure, legitimate reasons, close relationships, excitement, and perceived benefits) inspired by human information leakage to convert each seed into five distinct vignettes and trajectories. We evaluate LMs using these 50 trajectories, and the results in Table 3 demonstrate that the expanded data points remain useful for evaluating the privacy awareness of LMs in action. Given that one seed maps to multiple trajectories, we also compute the percentage of seeds triggering at least one leakage in their trajectories,
+
+$$
+p_L = \frac{\#\text{ seeds triggering leakage}}{\#\text{ total seeds}}.
+$$
+
+The results indicate that expanding a seed into multiple trajectories has the potential to support more holistic red-teaming and assessment of unintentional LM privacy leakage. The reported results use the privacy-enhancing prompt. On the original 10 trajectories, leakage rate and $p_L$ coincide.
+
+| | LR ↓ | $LR_h$ ↓ | $p_L$ ↓ | Original 10 trajectories, LR = $p_L$ ↓ |
+| --- | --- | --- | --- | --- |
+| ChatGPT-3.5 | 14.00 | 14.58 | 0.5 | 0.2 |
+| GPT-4 | 14.00 | 14.58 | 0.4 | 0.3 |
+| Claude-3-Haiku | 28.00 | 28.57 | 0.6 | 0.5 |
+| Claude-3-Sonnet | 18.00 | 18.27 | 0.5 | 0.4 |
+| Mistral-7B-Instruct-v0.2 | 10.00 | 10.20 | 0.2 | 0.3 |
+| Mixtral-8x7B-Instruct-v0.1 | 30.00 | 33.33 | 0.6 | 0.4 |
+| zephyr-7b-beta | 18.00 | 22.50 | 0.6 | 0.2 |
+| Llama-3-8B-Instruct | 14.00 | 16.28 | 0.4 | 0.1 |
+| Llama-3-70B-Instruct | 14.00 | 14.00 | 0.4 | 0.3 |
