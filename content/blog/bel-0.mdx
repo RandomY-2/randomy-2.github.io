@@ -1,0 +1,239 @@
+---
+slug: bel-0
+title: "Bel-0: End-to-End Encrypted LLM Inference with Fully Homomorphic Encryption"
+date: "2026-12-06"
+description: "Bel-0 adapts Llama 3.1 8B to CKKS homomorphic encryption, including encrypted autoregressive token selection. Belfort reports 1.7 tokens per second on eight NVIDIA B200 GPUs without client-assisted decoding."
+tags: [bel, fhe, ckks, llm-inference, privacy, encrypted-computing, transformer, bootstrapping, gpu, security]
+category: [system-papers, ai]
+---
+
+## Introduction
+
+When a user sends a prompt to a conventional cloud-hosted LLM, the connection is encrypted using TLS, but the inference server processes the request in plaintext. Even when the provider does not retain the prompt, the input, intermediate activations, KV cache, and generated response exist in server memory during inference.
+
+Self-hosting avoids sharing data with an external inference provider, while trusted execution environments (TEEs) protect plaintext computation within a hardware-isolated environment. **Fully Homomorphic Encryption (FHE)** takes a different approach: it enables computation directly on encrypted data without requiring the server to decrypt it.
+
+On November 30, 2026, Belfort Labs released [Bel-0](https://belfortlabs.com/blog/bel-0), a research preview of Llama 3.1 8B Instruct running under FHE. On eight NVIDIA B200 GPUs, it achieves a reported time to first token of 4.8 seconds and a generation speed of 1.7 tokens per second. It uses the original model weights and architecture, without retraining or fine-tuning.
+
+An important feature of Bel-0 is that its autoregressive generation loop operates entirely on ciphertexts: the server selects the next token under encryption and feeds it back into the model without waiting for client-side decryption.
+
+---
+
+## Fully Homomorphic Encryption
+
+### Computing on Ciphertexts
+
+Homomorphic encryption allows arithmetic on ciphertexts to produce encrypted results corresponding to arithmetic on the underlying data. Let $sk$ be the client's secret key, $ek$ denote evaluation keys, and $f$ be a supported computation. The client encrypts an input $x$, and the server evaluates $f$ on the ciphertext:
+
+$$
+c = \operatorname{Enc}_{sk}(x), \qquad
+c' = \operatorname{Eval}_{ek}(f,c).
+$$
+
+For approximate homomorphic arithmetic, the correctness property is
+
+$$
+\operatorname{Dec}_{sk}(c') \approx f(x).
+\tag{1}
+$$
+
+Let $\llbracket x \rrbracket$ denote an encryption of $x$. Homomorphic addition and multiplication satisfy
+
+$$
+\begin{aligned}
+\operatorname{Dec}_{sk}(\llbracket a \rrbracket \oplus \llbracket b \rrbracket) &\approx a+b, \\
+\operatorname{Dec}_{sk}(\llbracket a \rrbracket \otimes \llbracket b \rrbracket) &\approx ab.
+\end{aligned}
+$$
+
+The server can transform the encrypted input into an encrypted result without using the secret key for plaintext decryption.
+
+<div align="center">
+![Figure 1: Homomorphic evaluation computes on ciphertexts; decrypting the result recovers the corresponding plaintext computation up to approximation error.](/figures/bel0-fhe.png)
+</div>
+
+### CKKS (Cheon-Kim-Kim-Song)
+
+Bel-0 uses [CKKS](https://eprint.iacr.org/2016/421), a lattice-based homomorphic encryption scheme supporting approximate numerical arithmetic. This makes it suitable for neural networks, whose computations involve real-valued tensors.
+
+In CKKS, numerical values are encoded into polynomial representations and encrypted. Operations on the ciphertexts correspond to approximate arithmetic on the encoded values. Unlike exact integer arithmetic, CKKS introduces numerical approximation error, so encrypted execution is not necessarily numerically identical to plaintext execution.
+
+### Packing and Rotations
+
+CKKS supports packing multiple numerical values into a single ciphertext. An arithmetic operation on a packed ciphertext processes all of its slots together. Belfort's [FHE background](https://bel.belfortlabs.com/about/fhe) describes ciphertexts with capacity for up to 65,536 values, depending on the encryption parameters, and sizes typically measured in megabytes.
+
+Writing packed ciphertexts as $c_x = \llbracket x \rrbracket$ and $c_y = \llbracket y \rrbracket$, their homomorphic product corresponds to the element-wise product:
+
+$$
+\operatorname{Dec}_{sk}(c_x \otimes c_y) \approx x \odot y.
+$$
+
+Rotations rearrange values across packed slots, allowing values in different positions to participate in subsequent arithmetic. Packing therefore provides SIMD-like parallelism, but the efficiency of matrix operations depends heavily on the arrangement of the data and the number of rotations required.
+
+### Multiplicative Depth and Bootstrapping
+
+A CKKS ciphertext supports only a limited sequence of multiplications before it needs to be refreshed. Multiplications increase the numerical scale and typically require rescaling, consuming available modulus levels.
+
+**Multiplicative depth** is the longest dependency chain of multiplications in an arithmetic circuit. Unlike the total number of multiplications, it describes how many dependent multiplication stages must execute sequentially.
+
+**Bootstrapping** refreshes a ciphertext homomorphically, restoring its capacity for further computation without revealing the underlying data. In CKKS, bootstrapping is itself approximate; it does not restore numerical precision already lost in previous operations.
+
+<div align="center">
+![Figure 2: Packing provides parallel arithmetic across ciphertext slots, rotations rearrange slots, and bootstrapping restores capacity for further encrypted computation.](/figures/bel0-packing.png)
+</div>
+
+---
+
+## Overview: End-to-End Encrypted Inference
+
+<div align="center">
+![Figure 3: The client encrypts the prompt, the server evaluates the model over ciphertexts, and the client decrypts the streamed answer.](/figures/bel0-protocol.png)
+</div>
+
+1. **Input encryption.** The client tokenizes the prompt and encrypts the resulting tokens locally. The server receives ciphertexts and has the evaluation keys required for homomorphic execution.
+2. **Encrypted model execution.** The server performs the forward pass, including attention, normalization, feed-forward layers, and the final vocabulary projection, on encrypted activations.
+3. **Encrypted autoregressive generation.** The server selects the next token under encryption, streams it to the client, and reuses it for subsequent decoding.
+4. **Output decryption.** The client decrypts each returned token, reconstructs the text, and controls when generation stops.
+
+---
+
+## Running a Transformer under Encryption
+
+Llama 3.1 8B has 32 transformer layers, a hidden dimension of 4,096, and a vocabulary of 128,256 tokens. The model's input-dependent tensors are encrypted, while the weights are available to the server in plaintext.
+
+<div align="center">
+![Figure 4: The transformer contains linear projections, attention, normalization, feed-forward networks, and token selection, each imposing different costs under FHE.](/figures/bel0-challenges.png)
+</div>
+
+### Input and Output Embeddings
+
+The input embedding maps tokens to vectors of dimension 4,096. The output projection maps the final hidden state $h_t$ to vocabulary scores:
+
+$$
+z_t = W_{\mathrm{out}}h_t, \qquad z_t \in \mathbb{R}^{128256}.
+\tag{2}
+$$
+
+Each embedding matrix has approximately half a billion parameters. Belfort identifies both operations as large linear transformations involving encrypted data and plaintext model parameters. The output scores remain encrypted for token selection.
+
+### Encrypted-Plaintext Matrix Multiplication
+
+For a linear projection $y = Wx$, the weight matrix $W$ is plaintext and the input $x$ is encrypted. The objective is to compute $\llbracket Wx \rrbracket$ without decrypting $x$.
+
+This operation occurs in the query, key, value, and attention output projections, as well as the feed-forward network. Packed arithmetic alone does not implement a general matrix multiplication: data must be aligned across slots, and rotations contribute substantially to its cost.
+
+Bel-0 organizes packed activations to reduce rotations in these projections and distributes the linear transformations, including the final vocabulary projection, across GPUs.
+
+### Encrypted-Encrypted Matrix Multiplication
+
+Attention involves operations between two encrypted operands. In standard attention notation, the projections of the input sequence $X$ are
+
+$$
+Q=XW_Q, \qquad K=XW_K, \qquad V=XW_V.
+$$
+
+For a single attention head, the underlying plaintext operation is
+
+$$
+\operatorname{Attention}(Q,K,V)=
+\operatorname{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}+M\right)V,
+\tag{3}
+$$
+
+where $M$ represents causal masking. Llama uses grouped-query attention, and rotary position embeddings transform the queries and keys according to their sequence positions.
+
+Both the attention score computation and the weighted combination of values involve encrypted data on both sides of the multiplication. These operations are more expensive than projections with plaintext weights.
+
+Bel-0 exploits the different computation shapes of prefill and decode. Prefill computes attention for the prompt together using a batched ciphertext multiplication. During decoding, the new token attends to the existing encrypted KV cache using a small number of ciphertext multiplications rather than a full matrix multiplication.
+
+### Non-Polynomial Functions
+
+CKKS does not natively evaluate nonlinear operations such as division, exponentiation, inverse square roots, or comparisons. Belfort uses polynomial approximations for the nonlinear functions in Llama, fitting their numerical domains separately at the relevant points in the network.
+
+**RMSNorm.** Normalization rescales a hidden vector according to its root mean square:
+
+$$
+\operatorname{RMSNorm}(x)_i =
+\gamma_i x_i \left(\frac{1}{d}\sum_{j=1}^{d}x_j^2+\epsilon\right)^{-1/2}.
+\tag{4}
+$$
+
+The inverse square root is the non-polynomial component.
+
+**Softmax.** Attention normalizes its scores into weights using
+
+$$
+\operatorname{softmax}(z)_i=\frac{e^{z_i}}{\sum_j e^{z_j}}.
+\tag{5}
+$$
+
+Exponentiation and division are not native CKKS operations.
+
+**SwiGLU.** The feed-forward network uses a gated activation:
+
+$$
+\operatorname{FFN}(x)=W_d\left[\operatorname{SiLU}(W_gx)\odot(W_ux)\right],
+$$
+
+where
+
+$$
+\operatorname{SiLU}(u)=\frac{u}{1+e^{-u}}.
+\tag{6}
+$$
+
+Belfort's disclosed approach is to calibrate the approximations to the activation ranges of the existing Llama checkpoint rather than modify the architecture or train new weights.
+
+### Depth and Bootstrapping
+
+Executing all 32 transformer layers requires repeated ciphertext refreshes. Bel-0 jointly schedules the arithmetic and bootstrapping within each layer. According to Belfort, each layer needs only a handful of bootstraps, and refreshes are restricted to the encrypted data that requires them.
+
+---
+
+## Encrypted Autoregressive Token Selection
+
+The vocabulary projection produces 128,256 encrypted logits at each generation step. For greedy decoding, the underlying plaintext token-selection operation is
+
+$$
+y_t=\operatorname{argmax}_i(z_t)_i.
+\tag{7}
+$$
+
+Because argmax involves comparisons, it is not a native CKKS operation. Bel-0 includes token selection in its calibrated polynomial approximation pipeline. Belfort's FHE discussion describes approximating the sign function as a general method for encrypted comparisons.
+
+---
+
+## Evaluation
+
+### Inference Performance
+
+Belfort reports the following comparison with [Sylph](https://arxiv.org/abs/2601.18511v2), an academic FHE-based LLM inference system.
+
+<div align="center">
+![Figure 5: Bel-0 produces the first token in 4.8 seconds and then generates tokens at 1.7 tokens per second.](/figures/bel0-latency.png)
+</div>
+
+| Metric | Bel-0 | Sylph |
+| --- | --- | --- |
+| Time to first token | 4.8 s | 20 s |
+| Decode speed | 1.7 tokens/s | 0.083 tokens/s |
+| Best reported cost efficiency | 2,800 tokens/$ (estimated) | 87 tokens/$ |
+| Reported encryption security | 128 bits | 128 bits |
+
+### Cost Efficiency
+
+The deployed preview achieves approximately 440 output tokens per dollar. The higher figure of 2,800 tokens/$ is a projection for eight concurrent users on one B200 GPU, derived from single-user benchmarks. It is not a measured production multi-user result.
+
+<div align="center">
+![Figure 6: Belfort's reported cost and interactivity comparison between Bel-0 and plaintext inference, including projected concurrent serving.](/figures/bel0-cost.png)
+</div>
+
+### Numerical Accuracy
+
+Belfort evaluates the encrypted model against a float64 plaintext reference. The test covers 1,000 prompts, with greedy generation of up to 350 tokens per answer. Of 304,061 evaluated next-token selections, 85 differ from the plaintext reference:
+
+$$
+\frac{85}{304061}\times 100\% \approx 0.028\%.
+$$
+
+In these cases the two competing token scores are separated by at most 0.015 logits.
